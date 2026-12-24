@@ -14,8 +14,13 @@ maintainer who ghosts a researcher.
 
 ## Threat model
 
-This is a local, single-user tool. It binds to `127.0.0.1` and has no authentication, because anything
-that can reach the port is already running as you on your machine.
+This is a local, single-user tool. It binds to `127.0.0.1` and has no authentication.
+
+Other machines cannot reach the port, but a web page open in your browser can send requests to it. So
+the server answers only when the `Host` header is `127.0.0.1` or `localhost` on its own port (this
+stops DNS rebinding), rejects any request whose `Origin` is not its own page, accepts POST bodies only
+as `application/json`, and serves two static files: `index.html` and the icon. `token.json`,
+`credentials.json` and `data.json` are never served as files.
 
 **In scope:**
 

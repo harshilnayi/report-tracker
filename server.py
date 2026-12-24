@@ -29,6 +29,10 @@ STATE_FILE = os.path.join(HERE, "state.json")
 QUEUE_FILE = os.path.join(HERE, "follow-up-queue.json")
 ESCALATION_FILE = os.path.join(HERE, "escalation-queue.json")
 
+# The only files the browser may fetch. Everything else in this directory stays on disk:
+# token.json and credentials.json grant mailbox access, data.json holds unfixed findings.
+STATIC_FILES = {"/index.html", "/tracker.ico"}
+
 _lock = threading.Lock()
 
 
@@ -114,6 +118,29 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _is_local_request(self):
+        """True when the request comes from this tool's own page.
+
+        Binding to 127.0.0.1 keeps other machines out, but any web page open in the
+        user's browser can still send requests to a localhost port. The Host check
+        stops DNS rebinding: a hostile domain re-pointed at 127.0.0.1 arrives with
+        its own name in Host. The Origin check stops another site from POSTing here."""
+        port = self.server.server_port
+        hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        if port == 80:
+            hosts |= {"127.0.0.1", "localhost"}
+        if self.headers.get("Host", "") not in hosts:
+            return False
+        origin = self.headers.get("Origin")
+        return origin is None or origin in {f"http://{h}" for h in hosts}
+
+    def _static_path(self):
+        """The requested path if it names a servable file, else None."""
+        path = self.path.split("?", 1)[0].split("#", 1)[0]
+        if path == "/":
+            path = "/index.html"
+        return path if path in STATIC_FILES else None
+
     def _read_body(self):
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
@@ -124,9 +151,8 @@ class Handler(SimpleHTTPRequestHandler):
             return None
 
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
-            self.path = "/index.html"
-            return super().do_GET()
+        if not self._is_local_request():
+            return self._send_json({"ok": False, "error": "request did not come from this page"}, 403)
 
         if self.path == "/api/state":
             with _lock:
@@ -148,9 +174,27 @@ class Handler(SimpleHTTPRequestHandler):
                 sample["isSample"] = True
                 return self._send_json(sample)
 
+        static = self._static_path()
+        if static is None:
+            return self._send_json({"ok": False, "error": "not found"}, 404)
+        self.path = static
         return super().do_GET()
 
+    def do_HEAD(self):
+        static = self._static_path()
+        if static is None or not self._is_local_request():
+            return self.send_error(404)
+        self.path = static
+        return super().do_HEAD()
+
     def do_POST(self):
+        if not self._is_local_request():
+            return self._send_json({"ok": False, "error": "request did not come from this page"}, 403)
+        # A JSON content type makes a browser preflight any cross-site POST, and this
+        # server answers no preflight, so such a request never arrives.
+        if not (self.headers.get("Content-Type") or "").lower().startswith("application/json"):
+            return self._send_json({"ok": False, "error": "Content-Type must be application/json"}, 415)
+
         payload = self._read_body()
         if payload is None:
             return self._send_json({"ok": False, "error": "bad or empty JSON body"}, 400)
